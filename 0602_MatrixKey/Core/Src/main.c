@@ -12,7 +12,6 @@
   * This software is licensed under terms that can be found in the LICENSE file
   * in the root directory of this software component.
   * If no LICENSE file comes with this software, it is provided AS-IS.
-  *
   ******************************************************************************
   */
 /* USER CODE END Header */
@@ -41,9 +40,37 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
-
 /* USER CODE BEGIN PV */
+/* PE0..3 rows (pull-up), PE4..6 columns (open drain). */
+static uint8_t KeyScan(void)
+{
+    uint8_t col, row, found = 0;
+    uint32_t rows;
+    for (col = 0; col < 3; ++col)
+    {
+        GPIOE->BSRR = (7U << 4);                /* release all columns */
+        GPIOE->BSRR = (1U << (4U + col + 16U)); /* drive one column low */
+        HAL_Delay(1);                            /* settle before sampling */
+        rows = (~GPIOE->IDR) & 0x0FU;
+        for (row = 0; row < 4; ++row)
+        {
+            if ((rows & (1U << row)) != 0U)
+            {
+                if (found != 0U) { GPIOE->BSRR = (7U << 4); return 0; }
+                found = (uint8_t)(col * 4U + row + 1U);
+            }
+        }
+    }
+    GPIOE->BSRR = (7U << 4);
+    return found;
+}
 
+static void DisplayKey(uint8_t key)
+{
+    uint32_t on = key & 0x0FU;
+    /* Low lights an LED; BSRR preserves PF4..PF15. */
+    GPIOF->BSRR = ((on << 16U) | ((~on) & 0x0FU));
+}
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -63,10 +90,9 @@ void SystemClock_Config(void);
   */
 int main(void)
 {
-
   /* USER CODE BEGIN 1 */
-	unsigned int i,KeyVal=0;
-	unsigned char PreLine[3]={2,0,1};
+  uint8_t sample, candidate = 0, stable = 0;
+  uint32_t changed_at = 0;
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -95,29 +121,21 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+    sample = KeyScan();
+    if (sample != candidate)
+    {
+        candidate = sample;
+        changed_at = HAL_GetTick();
+    }
+    if ((candidate != stable) && ((HAL_GetTick() - changed_at) >= 20U))
+    {
+        stable = candidate;
+        DisplayKey(stable); /* no key: all four LEDs off */
+    }
+    HAL_Delay(2);
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-	  for(i=0;i<3;i++)
-	  {
-	  	if((GPIOE->IDR & 0x0F)!=0x0F)
-	  	{
-	  		HAL_Delay(16);
-	  		if((GPIOE->IDR & 0x0F)!=0x0F)
-	  		{
-	  			switch((GPIOE->IDR & 0x0F))
-	  			{
-	  				case 0x0E:KeyVal=4*PreLine[i]+1;break;
-	  				case 0x0D:KeyVal=4*PreLine[i]+2;break;
-	  				case 0x0B:KeyVal=4*PreLine[i]+3;break;
-	  				case 0x07:KeyVal=4*PreLine[i]+4;break;
-	  				default :break;
-	  			}
-	  		}
-	  	}
-	  	GPIOE->ODR= ~(1 << (i+4));
-	  }
-	  GPIOF->ODR= ~((KeyVal/10 << 4) + KeyVal%10);
   }
   /* USER CODE END 3 */
 }
@@ -131,20 +149,15 @@ void SystemClock_Config(void)
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
 
-  /** Configure the main internal regulator output voltage
-  */
   __HAL_RCC_PWR_CLK_ENABLE();
   __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 
-  /** Initializes the RCC Oscillators according to the specified parameters
-  * in the RCC_OscInitTypeDef structure.
-  */
   RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
   RCC_OscInitStruct.HSEState = RCC_HSE_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLM = 4;
-  RCC_OscInitStruct.PLL.PLLN = 168;
+  RCC_OscInitStruct.PLL.PLLM = 8;
+  RCC_OscInitStruct.PLL.PLLN = 336;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
   RCC_OscInitStruct.PLL.PLLQ = 4;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
@@ -152,8 +165,6 @@ void SystemClock_Config(void)
     Error_Handler();
   }
 
-  /** Initializes the CPU, AHB and APB buses clocks
-  */
   RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
   RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
@@ -171,33 +182,16 @@ void SystemClock_Config(void)
 
 /* USER CODE END 4 */
 
-/**
-  * @brief  This function is executed in case of error occurrence.
-  * @retval None
-  */
 void Error_Handler(void)
 {
-  /* USER CODE BEGIN Error_Handler_Debug */
-  /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
   while (1)
   {
   }
-  /* USER CODE END Error_Handler_Debug */
 }
+
 #ifdef USE_FULL_ASSERT
-/**
-  * @brief  Reports the name of the source file and the source line number
-  *         where the assert_param error has occurred.
-  * @param  file: pointer to the source file name
-  * @param  line: assert_param error line source number
-  * @retval None
-  */
 void assert_failed(uint8_t *file, uint32_t line)
 {
-  /* USER CODE BEGIN 6 */
-  /* User can add his own implementation to report the file name and line number,
-     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
-  /* USER CODE END 6 */
 }
 #endif /* USE_FULL_ASSERT */
